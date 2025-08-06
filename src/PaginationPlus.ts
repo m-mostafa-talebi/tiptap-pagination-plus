@@ -1,6 +1,8 @@
+// PaginationPlus.ts
 import { Extension } from "@tiptap/core";
 import { EditorState, Plugin, PluginKey } from "@tiptap/pm/state";
-import { Decoration, DecorationSet, EditorView } from "@tiptap/pm/view";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
+
 
 interface PaginationPlusOptions {
   pageHeight: number;
@@ -13,7 +15,9 @@ interface PaginationPlusOptions {
   headerRight: string;
   headerLeft: string;
 }
-const page_count_meta_key = "PAGE_COUNT_META_KEY";
+
+const pagination_meta_key = "PAGINATION_META_KEY";
+
 export const PaginationPlus = Extension.create<PaginationPlusOptions>({
   name: "PaginationPlus",
   addOptions() {
@@ -32,7 +36,7 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions>({
   onCreate() {
     const targetNode = this.editor.view.dom;
     targetNode.classList.add("rm-with-pagination");
-    const config = { attributes: true };
+    const config = { attributes: true, childList: true, subtree: true };
     const _pageHeaderHeight = this.options.pageHeaderHeight;
     const _pageHeight = this.options.pageHeight - _pageHeaderHeight * 2;
 
@@ -46,13 +50,15 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions>({
       .rm-with-pagination .rm-page-footer {
         counter-increment: page-number;
       }
-      .rm-with-pagination .rm-page-break:last-child .rm-pagination-gap {
+      .rm-with-pagination .rm-page-break.last-page ~ .rm-page-break {
         display: none;
       }
-      .rm-with-pagination .rm-page-break:last-child .rm-page-header {
+      .rm-with-pagination .rm-page-break.last-page .rm-pagination-gap {
         display: none;
       }
-      
+      .rm-with-pagination .rm-page-break.last-page .rm-page-header {
+        display: none;
+      }
       .rm-with-pagination table tr td,
       .rm-with-pagination table tr th {
         word-break: break-all;
@@ -75,6 +81,10 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions>({
         display: table-row !important;
       }
       .rm-with-pagination p:has(br.ProseMirror-trailingBreak:only-child) {
+        display: table;
+        width: 100%;
+      }
+      .rm-with-pagination [data-document-container="true"] p:has(br.ProseMirror-trailingBreak:only-child) {
         display: table;
         width: 100%;
       }
@@ -116,19 +126,81 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions>({
     `;
     document.head.appendChild(style);
 
+    const _pageGap = this.options.pageGap;
+    const _pageGapBorderSize = this.options.pageGapBorderSize;
+
     const refreshPage = (targetNode: HTMLElement) => {
-      const paginationElement = targetNode.querySelector(
-        "[data-rm-pagination]"
+      
+      const target = Array.from(targetNode.children).find(
+        (child) => child.id === "pages"
       );
-      if (paginationElement) {
-        const lastPageBreak = paginationElement.lastElementChild?.querySelector(
-          ".breaker"
-        ) as HTMLElement;
-        if (lastPageBreak) {
-          const minHeight =
-            lastPageBreak.offsetTop + lastPageBreak.offsetHeight;
-          targetNode.style.minHeight = `${minHeight}px`;
+      if (!target) {
+        return;
+      }
+      
+      // Method 1: Look for document containers
+      const documentContainers = targetNode.querySelectorAll('[data-document-container="true"]');
+      
+      let contentElements: HTMLElement[] = [];
+      
+      if (documentContainers.length > 0) {
+        documentContainers.forEach((container, index) => {
+          const children = Array.from(container.children) as HTMLElement[];
+          contentElements.push(...children);
+        });
+      } else {
+        // Fallback: get all children except pages
+        const allChildren = Array.from(targetNode.children) as HTMLElement[];
+        contentElements = allChildren.filter(child => child.id !== 'pages' && !child.hasAttribute('data-rm-pagination'));
+      }
+
+      const pageElements = [
+        ...target.querySelectorAll(".page"),
+      ] as HTMLElement[];
+      
+
+      const pageTops = pageElements
+        .map((el) => el.offsetTop)
+        .filter((top) => top !== 0);
+
+      pageTops.push(Infinity);
+      
+
+      const pagesWithContent = new Set();
+
+      // Check each content element against page boundaries
+      contentElements.forEach((element, index) => {
+        const top = element.offsetTop;
+        const height = element.offsetHeight;
+        
+        for (let i = 0; i < pageTops.length - 1; i++) {
+          if (top >= pageTops[i] && top < pageTops[i + 1]) {
+            pagesWithContent.add(i + 1);
+            break;
+          }
         }
+      });
+
+
+      const maxPage =
+        pagesWithContent.size > 0
+          ? Math.max(...Array.from(pagesWithContent as Set<number>))
+          : 0;
+
+
+      const _maxPage = maxPage + 2;
+      const newMinHeight = `${
+        _maxPage * this.options.pageHeight +
+        (_maxPage - 1) * (_pageGap + 2 * _pageGapBorderSize)
+      }px`;
+      
+      targetNode.style.minHeight = newMinHeight;
+      
+      if (maxPage + 1 < target.children.length) {
+        Array.from(target.children).forEach(child => {
+          child.classList.remove("last-page");
+        });
+        target.children[maxPage + 1].classList.add("last-page");
       }
     };
 
@@ -136,31 +208,22 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions>({
       mutationList: MutationRecord[],
       observer: MutationObserver
     ) => {
-      if (mutationList.length > 0 && mutationList[0].target) {
-        const _target = mutationList[0].target as HTMLElement;
-        if (_target.classList.contains("rm-with-pagination")) {
-          const currentPageCount = getExistingPageCount(this.editor.view);
-          const pageCount = calculatePageCount(this.editor.view, this.options);
-          if (currentPageCount !== pageCount) {
-            
-               const tr = this.editor.view.state.tr.setMeta(
-                 page_count_meta_key,
-                 Date.now()
-               );
-               this.editor.view.dispatch(tr);
-          }
-
-          refreshPage(_target);
-        }
-      }
+      setTimeout(() => refreshPage(targetNode), 50);
     };
+
     const observer = new MutationObserver(callback);
     observer.observe(targetNode, config);
-    refreshPage(targetNode);
+    
+    // Force immediate refresh
+    setTimeout(() => refreshPage(targetNode), 500);
+    
+    this.editor.view.dispatch(
+      this.editor.view.state.tr.setMeta(pagination_meta_key, true)
+    );
   },
+
   addProseMirrorPlugins() {
     const pageOptions = this.options;
-    const editor = this.editor;
     return [
       new Plugin({
         key: new PluginKey("pagination"),
@@ -171,9 +234,7 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions>({
             return DecorationSet.create(state.doc, widgetList);
           },
           apply(tr, oldDeco, oldState, newState) {
-            const pageCount = calculatePageCount(editor.view, pageOptions);
-            const currentPageCount = getExistingPageCount(editor.view);
-            if ((pageCount > 1 ? pageCount : 1) !== currentPageCount) {
+            if (tr.docChanged || tr.getMeta(pagination_meta_key)) {
               const widgetList = createDecoration(newState, pageOptions);
               return DecorationSet.create(newState.doc, [...widgetList]);
             }
@@ -191,81 +252,65 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions>({
   },
 });
 
-const getExistingPageCount = (view: EditorView) => {
-  const editorDom = view.dom;
-  const paginationElement = editorDom.querySelector("[data-rm-pagination]");
-  if (paginationElement) {
-    return paginationElement.children.length;
-  }
-  return 0;
-};
-const calculatePageCount = (
-  view: EditorView,
-  pageOptions: PaginationPlusOptions
-) => {
-  const editorDom = view.dom;
-  const pageContentAreaHeight =
-    pageOptions.pageHeight - pageOptions.pageHeaderHeight * 2;
-  const paginationElement = editorDom.querySelector("[data-rm-pagination]");
-  const currentPageCount = getExistingPageCount(view);
-  if (paginationElement) {
-    const lastElementOfEditor = editorDom.lastElementChild;
-    const lastPageBreak =
-      paginationElement.lastElementChild?.querySelector(".breaker");
-    if (lastElementOfEditor && lastPageBreak) {
-      const lastPageGap =
-        lastElementOfEditor.getBoundingClientRect().bottom -
-        lastPageBreak.getBoundingClientRect().bottom;
-      if (lastPageGap > 0) {
-        const addPage = Math.ceil(lastPageGap / pageContentAreaHeight);
-        return currentPageCount + addPage;
-      } else {
-        const lpFrom = -pageOptions.pageHeaderHeight;
-        const lpTo = -(pageOptions.pageHeight - pageOptions.pageHeaderHeight);
-        if (lastPageGap > lpTo && lastPageGap < lpFrom) {
-          return currentPageCount;
-        } else if (lastPageGap < lpTo) {
-          const pageHeightOnRemove =
-            pageOptions.pageHeight + pageOptions.pageGap;
-          const removePage = Math.floor(lastPageGap / pageHeightOnRemove);
-          return currentPageCount + removePage;
-        } else {
-          return currentPageCount;
-        }
-      }
-    }
-    return 1;
-  } else {
-    const editorHeight = editorDom.scrollHeight;
-    const pageCount = Math.ceil(editorHeight / pageContentAreaHeight);
-    return pageCount <= 0 ? 1 : pageCount;
-  }
-};
-
 function createDecoration(
   state: EditorState,
-  pageOptions: PaginationPlusOptions,
-  isInitial: boolean = false
+  pageOptions: PaginationPlusOptions
 ): Decoration[] {
   const pageWidget = Decoration.widget(
     0,
     (view) => {
+      
+      const _extraPages = 5;
       const _pageGap = pageOptions.pageGap;
       const _pageHeaderHeight = pageOptions.pageHeaderHeight;
       const _pageHeight = pageOptions.pageHeight - _pageHeaderHeight * 2;
       const _pageBreakBackground = pageOptions.pageBreakBackground;
+      const _pageGapBorderSize = pageOptions.pageGapBorderSize;
+
+      // Calculate total height with a simple method first
+      let totalHeight = 0;
+      
+      // Wait a moment for DOM to be ready
+      setTimeout(() => {
+        
+        const documentContainers = view.dom.querySelectorAll('[data-document-container="true"]');
+        
+        if (documentContainers.length > 0) {
+          documentContainers.forEach((container, index) => {
+            const children = Array.from(container.children) as HTMLElement[];
+            
+            children.forEach((child, childIndex) => {
+              const height = child.getBoundingClientRect().height;
+              totalHeight += height;
+            });
+          });
+        } else {
+          // Simple fallback
+          const allChildren = Array.from(view.dom.children) as HTMLElement[];
+          allChildren.forEach(child => {
+            if (child.id !== 'pages' && !child.hasAttribute('data-rm-pagination')) {
+              totalHeight += child.getBoundingClientRect().height;
+            }
+          });
+        }
+        
+        
+        const pages = Math.ceil(totalHeight / _pageHeight);
+        
+      }, 200);
+
+      // For now, create a reasonable number of pages
+      const estimatedPages = 10; // Start with 10 pages as a test
+      
 
       const breakerWidth = view.dom.clientWidth;
-
       const el = document.createElement("div");
       el.dataset.rmPagination = "true";
 
       const pageBreakDefinition = ({
         firstPage = false,
-        lastPage = false,
       }: {
         firstPage: boolean;
-        lastPage: boolean;
       }) => {
         const pageContainer = document.createElement("div");
         pageContainer.classList.add("rm-page-break");
@@ -315,7 +360,6 @@ function createDecoration(
         pageFooter.append(pageFooterLeft);
         pageFooter.append(pageFooterRight);
 
-
         const pageSpace = document.createElement("div");
         pageSpace.classList.add("rm-pagination-gap");
         pageSpace.style.height = _pageGap + "px";
@@ -341,22 +385,18 @@ function createDecoration(
         pageHeaderRight.innerHTML = pageOptions.headerRight;
 
         pageHeader.append(pageHeaderLeft, pageHeaderRight);
+
         pageBreak.append(pageFooter, pageSpace, pageHeader);
         pageContainer.append(page, pageBreak);
 
         return pageContainer;
       };
 
-      const page = pageBreakDefinition({ firstPage: false, lastPage: false });
-      const firstPage = pageBreakDefinition({
-        firstPage: true,
-        lastPage: false,
-      });
+      const page = pageBreakDefinition({ firstPage: false });
+      const firstPage = pageBreakDefinition({ firstPage: true });
       const fragment = document.createDocumentFragment();
 
-      const pageCount = calculatePageCount(view, pageOptions);
-
-      for (let i = 0; i < pageCount; i++) {
+      for (let i = 0; i < estimatedPages + _extraPages; i++) {
         if (i === 0) {
           fragment.appendChild(firstPage.cloneNode(true));
         } else {
@@ -370,6 +410,7 @@ function createDecoration(
     },
     { side: -1 }
   );
+
   const firstHeaderWidget = Decoration.widget(
     0,
     () => {
@@ -393,5 +434,15 @@ function createDecoration(
     { side: -1 }
   );
 
-  return !isInitial ? [pageWidget, firstHeaderWidget] : [pageWidget];
+  const lastFooterWidget = Decoration.widget(
+    state.doc.content.size,
+    () => {
+      const el = document.createElement("div");
+      el.style.height = `${pageOptions.pageHeaderHeight}px`;
+      return el;
+    },
+    { side: 1 }
+  );
+
+  return [pageWidget, firstHeaderWidget, lastFooterWidget];
 }
